@@ -1,0 +1,19 @@
+[remap]
+
+importer="oggvorbisstr"
+type="AudioStreamOggVorbis"
+uid="uid://dbepjtyv45hrq"
+path="res://.godot/imported/Cool Kayak main Menu.ogg-5eeb60bc100dc2c40a7f2fe1329ebe37.oggvorbisstr"
+
+[deps]
+
+source_file="res://shaders/Cool Kayak main Menu.ogg"
+dest_files=["res://.godot/imported/Cool Kayak main Menu.ogg-5eeb60bc100dc2c40a7f2fe1329ebe37.oggvorbisstr"]
+
+[params]
+
+loop=false
+loop_offset=0
+bpm=0
+beat_count=0
+bar_beats=4
