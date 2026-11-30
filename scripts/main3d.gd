@@ -79,6 +79,7 @@ static func _hash(n: float) -> float:
 	return fposmod(sin(n * 127.1) * 43758.5453, 1.0)
 
 func _ready() -> void:
+	MusicPlayer.play_ride()
 	var route := GameData.current_route()
 	route_name = route.name
 	var wscale := 0.5 if GameData.fast_distance else 1.0

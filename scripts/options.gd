@@ -5,6 +5,7 @@ extends Control
 @onready var back_btn: Button = $Center/VBox/BackButton
 
 func _ready() -> void:
+	MusicPlayer.play_menu()
 	dist_btn.pressed.connect(_toggle_distance)
 	back_btn.pressed.connect(_on_back)
 	dist_btn.grab_focus()

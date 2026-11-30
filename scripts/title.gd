@@ -2,6 +2,7 @@ extends Control
 ## Tela inicial com Start e Opções.
 
 func _ready() -> void:
+	MusicPlayer.play_menu()
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	$Center/VBox/StartButton.grab_focus()
 	$Center/VBox/StartButton.pressed.connect(_on_start)

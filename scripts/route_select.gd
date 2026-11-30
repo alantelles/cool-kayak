@@ -9,6 +9,7 @@ extends Control
 @onready var go_btn: Button = $Bottom/GoBtn
 
 func _ready() -> void:
+	MusicPlayer.stop_music()
 	overlay.draw.connect(_draw_overlay)
 	prev_btn.pressed.connect(func(): _shift(-1))
 	next_btn.pressed.connect(func(): _shift(1))
