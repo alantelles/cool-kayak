@@ -19,7 +19,7 @@ const SPAWN_MIN := 350.0
 const SPAWN_MAX := 650.0
 const DESPAWN := 750.0
 
-enum Kind { SWIMMER, KAYAK, BOAT, JETSKI, UMBRELLA, ROCK, SIGN, CHRIST, TANKER, MARINE, MANSION }
+enum Kind { SWIMMER, KAYAK, BOAT, JETSKI, UMBRELLA, ROCK, SIGN, CHRIST, TANKER, MARINE, MANSION, SEAWEED, FISH_KAYAK }
 
 # Sprites gerados por tools/bake_sprites.gd (modelos Alstra Infinite)
 const SPRITE_ANGLES := 16
@@ -74,6 +74,7 @@ var meters_per_unit := METERS_PER_UNIT
 var cam_fwd := Vector2.UP
 var cam_right := Vector2.RIGHT
 var _cooldown := 0.0
+var train := {active = false, pos = Vector2.ZERO, dir = Vector2.RIGHT, timer = 3.5, speed = 135.0, cars = 4, life = 0.0}
 
 static func _hash(n: float) -> float:
 	return fposmod(sin(n * 127.1) * 43758.5453, 1.0)
@@ -106,7 +107,7 @@ func _ready() -> void:
 	randomize()
 	_build_sea()
 	$Input.stroke.connect(_on_stroke)
-	for i in 16:
+	for i in 22:
 		obstacles.append(_make(-1, randf_range(130.0, SPAWN_MAX)))
 	# Banhistas, guarda-sóis e placas de nome em cada ponto de partida/chegada
 	var beaches := [
@@ -156,6 +157,17 @@ func _ready() -> void:
 		o.radius = randf_range(10.0, 18.0)
 		o.keep = true
 		obstacles.append(o)
+	# Caiaques parados pescando espalhados pela baía
+	for i in 40:
+		var fpos := Vector2(randf_range(600.0, world_w - 600.0), randf_range(600.0, world_h - 600.0))
+		if _land_at(fpos) > 0.40 or fpos.distance_to(start_pos) < 260.0 or fpos.distance_to(goal_pos) < 350.0:
+			continue
+		if fpos.distance_to(christ_pos) < 120.0 or fpos.distance_to(tanker_pos) < 220.0:
+			continue
+		var fo := _blank(Kind.FISH_KAYAK, fpos)
+		fo.radius = 8.0
+		fo.keep = true
+		obstacles.append(fo)
 	# Easter eggs (não aparecem no minimapa)
 	_spawn_easter_eggs(world_sz, christ_pos, tanker_pos, mansion_pos)
 	for i in 8:
@@ -227,6 +239,10 @@ func _load_sprites() -> void:
 		for f in 2:
 			var key := "Marine_%d_%d" % [m, f]
 			tex[key] = load("res://sprites/%s.png" % key)
+	for sw in 3:
+		var key := "Seaweed_%d" % sw
+		tex[key] = load("res://sprites/%s.png" % key)
+	tex["Fishing_Rod"] = load("res://sprites/Fishing_Rod.png")
 	map_tex = load("res://sprites/bay_map.png")
 	land_tex = load("res://sprites/bay_land.png")
 	land_img = land_tex.get_image()
@@ -264,22 +280,27 @@ func _make_bird(dist: float) -> Dictionary:
 	return {pos = pos, vel = vel, alt = randf_range(48.0, 105.0), kind = randi() % 4, phase = randf() * TAU}
 
 func _blank(kind: int, pos: Vector2) -> Dictionary:
-	var sp: String = SPRITES[kind].pick_random() if SPRITES.has(kind) else ""
-	var rd := "Rider_%d" % (randi() % 4) if (kind == Kind.KAYAK or kind == Kind.JETSKI) else ""
+	var sp_kind := Kind.KAYAK if kind == Kind.FISH_KAYAK else kind
+	var sp: String = SPRITES[sp_kind].pick_random() if SPRITES.has(sp_kind) else ""
+	var rd := "Rider_%d" % (randi() % 4) if (kind == Kind.KAYAK or kind == Kind.FISH_KAYAK or kind == Kind.JETSKI) else ""
 	return {pos = pos, vel = Vector2.ZERO, kind = kind, radius = 6.0, wake = 0.0, wake_t = randf() * 0.1, phase = randf() * TAU, keep = false, sprite = sp, rider = rd, facing = randi() % 16}
 
 func _pick_kind_for(pos: Vector2) -> int:
 	var lv := _land_at(pos)
 	var r := randf()
 	if lv > 0.12:
-		# Perto da costa: maioria veículos pequenos (caiaques), raros barcos/jet-skis
-		if r < 0.75: return Kind.KAYAK
-		elif r < 0.90: return Kind.JETSKI
+		# Perto da costa: mais algas, caiaques e raros barcos/jet-skis
+		if r < 0.34: return Kind.SEAWEED
+		elif r < 0.78: return Kind.KAYAK
+		elif r < 0.86: return Kind.FISH_KAYAK
+		elif r < 0.94: return Kind.JETSKI
 		else: return Kind.BOAT
 	else:
-		# Mar aberto (longe da costa): mais barcos e jet-skis, sem banhistas, poucos caiaques
-		if r < 0.45: return Kind.BOAT
-		elif r < 0.85: return Kind.JETSKI
+		# Mar aberto (longe da costa): mais barcos e jet-skis, poucas algas, alguns caiaques pescando
+		if r < 0.06: return Kind.SEAWEED
+		elif r < 0.14: return Kind.FISH_KAYAK
+		elif r < 0.48: return Kind.BOAT
+		elif r < 0.84: return Kind.JETSKI
 		else: return Kind.KAYAK
 
 func _make(kind: int, dist: float) -> Dictionary:
@@ -298,6 +319,14 @@ func _make(kind: int, dist: float) -> Dictionary:
 		Kind.KAYAK:
 			o.radius = 8.0
 			o.vel = Vector2.from_angle(randf() * TAU) * randf_range(10.0, 22.0)
+		Kind.FISH_KAYAK:
+			o.radius = 8.0
+			o.vel = Vector2.ZERO
+		Kind.SEAWEED:
+			o.radius = 9.0
+			o.vel = Vector2.ZERO
+			o.variant = randi() % 3
+			o.tangle_cd = 0.0
 		Kind.BOAT:
 			o.radius = 14.0
 			o.wake = 55.0
@@ -385,12 +414,18 @@ func _physics_process(dt: float) -> void:
 		if o.keep and o.pos.distance_squared_to(kp) > 640000.0:
 			continue
 		o.pos += o.vel * dt
+		if o.kind == Kind.SEAWEED and o.has("tangle_cd"):
+			o.tangle_cd = maxf(o.tangle_cd - dt, 0.0)
 		var delta: Vector2 = kp - o.pos
 		var dist := delta.length()
 		if o.kind == Kind.UMBRELLA or o.kind == Kind.SIGN or o.kind == Kind.MANSION:
 			continue
 		if o.kind == Kind.ROCK or o.kind == Kind.CHRIST or o.kind == Kind.TANKER:
 			pass
+		elif o.kind == Kind.SEAWEED or o.kind == Kind.FISH_KAYAK:
+			if not o.keep and dist > DESPAWN:
+				obstacles[i] = _make(-1, randf_range(SPAWN_MIN, SPAWN_MAX))
+				continue
 		elif o.kind == Kind.MARINE:
 			o.vel = o.vel.rotated(sin(elapsed * 0.55 + o.phase) * 0.45 * dt)
 			var anchor: Vector2 = o.get("home", o.pos)
@@ -448,7 +483,16 @@ func _physics_process(dt: float) -> void:
 			kayak.speed = maxf(kayak.speed - 15.0 * f * dt, 0.0)
 			shake = maxf(shake, 0.4 * f)
 		# Batida
-		if not arrived and _cooldown <= 0.0 and dist < o.radius + 5.0 and dist > 0.01:
+		if not arrived and o.kind == Kind.SEAWEED and o.get("tangle_cd", 0.0) <= 0.0 and dist < o.radius + 5.0:
+			o.tangle_cd = 3.5
+			kayak.tangle_time = 4.0
+			kayak.speed *= 0.65
+			shake = maxf(shake, 0.2)
+			msg = "Algas no remo!"
+			msg_time = 2.0
+			splashes.append({pos = o.pos, vel = Vector2.ZERO, life = 0.45, max_life = 0.45, radius = 6.0})
+			continue
+		if not arrived and _cooldown <= 0.0 and o.kind != Kind.SEAWEED and dist < o.radius + 5.0 and dist > 0.01:
 			var dir: Vector2 = delta.normalized()
 			if o.kind == Kind.MARINE:
 				kayak.position += dir * (o.radius + 7.0 - dist)
@@ -474,6 +518,8 @@ func _physics_process(dt: float) -> void:
 					msg = "Cristo Redentor!"
 				elif o.kind == Kind.ROCK:
 					msg = "Pedra!"
+				elif o.kind == Kind.FISH_KAYAK:
+					msg = "Caiaque pescando!"
 				else:
 					msg = ["Opa!", "Cuidado!", "Ploft!"].pick_random()
 				msg_time = 1.2
@@ -482,26 +528,52 @@ func _physics_process(dt: float) -> void:
 		b.pos += b.vel * dt
 		if b.pos.distance_to(kp) > 720.0:
 			birds[i] = _make_bird(randf_range(380.0, 620.0))
-	# Choques entre obstáculos (incluindo batidas de embarcações nas pedras)
+	# Choques entre obstáculos (incluindo batidas de embarcações nas pedras, caiaques parados e navio)
+	var tanker: Dictionary = {}
+	for o in obstacles:
+		if o.kind == Kind.TANKER:
+			tanker = o
+			break
+	if not tanker.is_empty() and tanker.pos.distance_squared_to(kp) < 900000.0:
+		var sdir := Vector2(cos(tanker.angle), sin(tanker.angle))
+		var sa: Vector2 = tanker.pos - sdir * 112.0
+		var sb: Vector2 = tanker.pos + sdir * 112.0
+		for b in obstacles:
+			if b.kind in [Kind.UMBRELLA, Kind.SIGN, Kind.MANSION, Kind.TANKER, Kind.MARINE, Kind.ROCK, Kind.CHRIST, Kind.SEAWEED, Kind.FISH_KAYAK]:
+				continue
+			var cp := Geometry2D.get_closest_point_to_segment(b.pos, sa, sb)
+			var diff: Vector2 = b.pos - cp
+			var d := diff.length()
+			var min_d: float = 26.0 + b.radius
+			if d < min_d and d > 0.01:
+				var n := diff / d
+				b.pos += n * (min_d - d)
+				var rvb: float = b.vel.dot(n)
+				if rvb < 0.0:
+					b.vel -= n * (1.7 * rvb)
+				if (b.pos - kp).length() < 650.0:
+					splashes.append({pos = cp + n * 26.0, vel = Vector2.ZERO, life = 0.45, max_life = 0.45, radius = 6.0})
 	for i in obstacles.size():
 		var a := obstacles[i]
-		if a.kind in [Kind.UMBRELLA, Kind.SIGN, Kind.MANSION, Kind.TANKER, Kind.MARINE] or a.pos.distance_squared_to(kp) > 562500.0:
+		if a.kind in [Kind.UMBRELLA, Kind.SIGN, Kind.MANSION, Kind.TANKER, Kind.MARINE, Kind.SEAWEED] or a.pos.distance_squared_to(kp) > 562500.0:
 			continue
+		var a_static: bool = (a.kind == Kind.ROCK or a.kind == Kind.CHRIST or a.kind == Kind.FISH_KAYAK)
 		for j in range(i + 1, obstacles.size()):
 			var b := obstacles[j]
-			if b.kind in [Kind.UMBRELLA, Kind.SIGN, Kind.MANSION, Kind.TANKER, Kind.MARINE] or ((a.kind == Kind.ROCK or a.kind == Kind.CHRIST) and (b.kind == Kind.ROCK or b.kind == Kind.CHRIST)) or b.pos.distance_squared_to(kp) > 562500.0:
+			var b_static: bool = (b.kind == Kind.ROCK or b.kind == Kind.CHRIST or b.kind == Kind.FISH_KAYAK)
+			if b.kind in [Kind.UMBRELLA, Kind.SIGN, Kind.MANSION, Kind.TANKER, Kind.MARINE, Kind.SEAWEED] or (a_static and b_static) or b.pos.distance_squared_to(kp) > 562500.0:
 				continue
 			var diff: Vector2 = b.pos - a.pos
 			var d := diff.length()
 			var min_d: float = a.radius + b.radius
 			if d < min_d and d > 0.01:
 				var n := diff / d
-				if a.kind == Kind.ROCK or a.kind == Kind.CHRIST:
+				if a_static:
 					b.pos += n * (min_d - d)
 					var rvb: float = b.vel.dot(n)
 					if rvb < 0.0:
 						b.vel -= n * (1.7 * rvb)
-				elif b.kind == Kind.ROCK or b.kind == Kind.CHRIST:
+				elif b_static:
 					a.pos -= n * (min_d - d)
 					var rva: float = a.vel.dot(n)
 					if rva > 0.0:
@@ -519,6 +591,7 @@ func _physics_process(dt: float) -> void:
 						b.vel += n * (imp * ma)
 				if (a.pos - kp).length() < 650.0:
 					splashes.append({pos = (a.pos + b.pos) * 0.5, vel = Vector2.ZERO, life = 0.45, max_life = 0.45, radius = 6.0})
+	_update_train(dt)
 	# Câmera externa suave: acompanha o rumo sem balançar o horizonte a cada remada
 	cam_heading = lerp_angle(cam_heading, kayak.heading, minf(1.0, dt * 2.5))
 	cam_fwd = Vector2(sin(cam_heading), -cos(cam_heading))
@@ -578,6 +651,64 @@ func _push_to_water(pos: Vector2, thresh := 0.44) -> Vector2:
 			p -= grad.normalized() * 140.0
 	return p
 
+func _land_grad(pos: Vector2) -> Vector2:
+	var gx := _land_at(pos + Vector2(160.0, 0.0)) - _land_at(pos - Vector2(160.0, 0.0))
+	var gy := _land_at(pos + Vector2(0.0, 160.0)) - _land_at(pos - Vector2(0.0, 160.0))
+	return Vector2(gx, gy)
+
+func _update_train(dt: float) -> void:
+	if not train.active:
+		train.timer -= dt
+		if train.timer > 0.0:
+			return
+		# Procura um trecho de areia (0.54..0.65) próximo ao jogador/câmera
+		var found := Vector2.ZERO
+		var ok := false
+		for _t in 36:
+			var ang := cam_heading + randf_range(-1.6, 1.6)
+			var dist := randf_range(260.0, 1150.0)
+			var cand := kayak.position + Vector2(sin(ang), -cos(ang)) * dist
+			cand.x = clampf(cand.x, WORLD_MARGIN, world_w - WORLD_MARGIN)
+			cand.y = clampf(cand.y, WORLD_MARGIN, world_h - WORLD_MARGIN)
+			var lv := _land_at(cand)
+			if lv >= 0.54 and lv <= 0.65:
+				found = cand
+				ok = true
+				break
+		if not ok:
+			train.timer = 2.0
+			return
+		var g := _land_grad(found)
+		if g.length() < 0.001:
+			train.timer = 2.0
+			return
+		var tang := Vector2(-g.y, g.x).normalized() * (1.0 if randf() < 0.5 else -1.0)
+		var spawn_pos := found - tang * 520.0
+		# Ajusta ponto inicial para ficar na areia se possível
+		for _s in 6:
+			var sg := _land_grad(spawn_pos)
+			if sg.length() > 0.001:
+				spawn_pos -= sg.normalized() * ((_land_at(spawn_pos) - 0.58) * 350.0)
+		train.pos = spawn_pos
+		train.dir = tang
+		train.active = true
+		train.life = 0.0
+		return
+	train.life += dt
+	train.pos += train.dir * train.speed * dt
+	var grad := _land_grad(train.pos)
+	if grad.length() > 0.001:
+		var gn := grad.normalized()
+		var lv := _land_at(train.pos)
+		train.pos -= gn * (lv - 0.58) * 180.0 * dt
+		var tang := Vector2(-gn.y, gn.x)
+		if tang.dot(train.dir) < 0.0:
+			tang = -tang
+		train.dir = train.dir.lerp(tang, minf(1.0, dt * 4.0)).normalized()
+	if train.life > 14.0 or (train.life > 4.0 and train.pos.distance_to(kayak.position) > 1500.0) or _land_at(train.pos) < 0.42:
+		train.active = false
+		train.timer = randf_range(6.0, 10.0)
+
 func _mass(kind: int) -> float:
 	match kind:
 		Kind.SWIMMER: return 1.0
@@ -607,8 +738,7 @@ func _draw() -> void:
 	_draw_far_coast(true)
 	_draw_far_coast(false)
 	_draw_birds()
-	_draw_wakes()
-	_draw_splashes()
+	var underwater: Array[Dictionary] = []
 	var items: Array[Dictionary] = []
 	for o in obstacles:
 		var p := _project(o.pos)
@@ -620,7 +750,19 @@ func _draw() -> void:
 		elif o.kind == Kind.MARINE:
 			max_d = 950.0
 		if p.z > 0.0 and (o.pos - cam_pos).length() < max_d:
-			items.append({o = o, p = p})
+			if o.kind == Kind.MARINE:
+				underwater.append({o = o, p = p})
+			else:
+				items.append({o = o, p = p})
+	underwater.sort_custom(func(a, b): return a.p.z < b.p.z)
+	for u in underwater:
+		_draw_marine(u.o, u.p)
+	_draw_wakes()
+	_draw_splashes()
+	if train.active:
+		var tp := _project(train.pos)
+		if tp.z > 0.0 and (train.pos - cam_pos).length() < 2600.0:
+			items.append({o = {kind = -1, is_train = true}, p = tp})
 	items.sort_custom(func(a, b): return a.p.z < b.p.z)
 	for it in items:
 		_draw_obstacle(it.o, it.p)
@@ -709,7 +851,16 @@ func _draw_far_coast(north: bool) -> void:
 	draw_colored_polygon(poly2, Color("4e8e62"))
 
 func _draw_obstacle(o: Dictionary, p: Vector3) -> void:
+	if o.get("is_train", false):
+		_draw_train()
+		return
 	var r: float = o.radius * p.z
+	if int(o.kind) == Kind.SEAWEED:
+		var sway := sin(elapsed * 2.1 + o.phase) * 1.4 * p.z
+		var sz := 30.0 * p.z
+		var t: Texture2D = tex["Seaweed_%d" % (int(o.get("variant", 0)) % 3)]
+		draw_texture_rect(t, Rect2(p.x - sz * 0.5 + sway, p.y - sz * 0.74, sz, sz), false)
+		return
 	if int(o.kind) == Kind.ROCK:
 		var rw: float = o.radius * p.z
 		var rh: float = rw * 0.65
@@ -759,6 +910,16 @@ func _draw_obstacle(o: Dictionary, p: Vector3) -> void:
 	draw_rect(Rect2(base.x - r * wf, base.y - r * 0.08, r * wf * 2.0, maxf(1.0, r * 0.2)), Color(0.0, 0.2, 0.4, 0.4))
 	if o.sprite != "":
 		_draw_sprite_obstacle(o, p, base)
+		if int(o.kind) == Kind.FISH_KAYAK:
+			var sc := p.z
+			var rod_sz := 32.0 * UNITS_PER_PIXEL * sc * 1.35
+			var rt: Texture2D = tex["Fishing_Rod"]
+			var flip: bool = int(o.facing) >= 8
+			var bob_rod := sin(elapsed * 2.5 + o.phase) * 0.8 * sc
+			var rx := base.x + (1.0 * sc if not flip else -1.0 * sc)
+			var ry := base.y - rod_sz * 0.86 + bob_rod
+			var rect := Rect2(rx, ry, -rod_sz, rod_sz) if flip else Rect2(rx, ry, rod_sz, rod_sz)
+			draw_texture_rect(rt, rect, false)
 		return
 	match int(o.kind):
 		Kind.SWIMMER:
@@ -801,6 +962,80 @@ func _draw_sprite_obstacle(o: Dictionary, p: Vector3, base: Vector2) -> void:
 		var lift := size * (0.08 if o.kind == Kind.JETSKI else 0.04)
 		var rt: Texture2D = tex["%s_%02d" % [o.rider, _sprite_frame(o, SWIMMER_ANGLES)]]
 		draw_texture_rect(rt, Rect2(base.x - rs * 0.5, base.y - lift - rs * SPRITE_ANCHOR_Y, rs, rs), false)
+
+func _draw_train() -> void:
+	var fwd: Vector2 = train.dir
+	var right := Vector2(-fwd.y, fwd.x)
+	var total := int(train.cars) + 1
+	var spacing := 40.0
+	var hw := 8.5
+	var hl := 16.5
+	# Ordena vagões do mais distante para o mais próximo da câmera
+	var order: Array[Dictionary] = []
+	for i in total:
+		var cpos: Vector2 = train.pos - fwd * (i * spacing)
+		var cp := _project(cpos)
+		if cp.z > 0.0:
+			order.append({i = i, pos = cpos, p = cp})
+	order.sort_custom(func(a, b): return a.p.z < b.p.z)
+	for it in order:
+		var idx: int = it.i
+		var pos: Vector2 = it.pos
+		var sc: float = it.p.z
+		var is_loco := (idx == 0)
+		var h := 18.0 if is_loco else 15.0
+		# Trilhos / dormentes sob o vagão
+		draw_line(_proj_h(pos - fwd * (hl + 4.0), 0.0), _proj_h(pos + fwd * (hl + 4.0), 0.0), Color("3d2f24"), maxf(1.0, 3.0 * sc))
+		var fl := pos + fwd * hl - right * hw
+		var fr := pos + fwd * hl + right * hw
+		var bl := pos - fwd * hl - right * hw
+		var br := pos - fwd * hl + right * hw
+		var to_cam := cam_pos - pos
+		var side_r := to_cam.dot(right) >= 0.0
+		var sa := br if side_r else bl
+		var sb := fr if side_r else fl
+		var body_col := Color("222831") if is_loco else (Color("c0392b") if idx % 2 == 1 else Color("2980b9"))
+		var roof_col := Color("393e46") if is_loco else Color("eceff1")
+		var stripe_col := Color("ffd166") if is_loco else Color("f4f1de")
+		# Lateral visível
+		draw_colored_polygon(PackedVector2Array([
+			_proj_h(sa, 2.0), _proj_h(sb, 2.0), _proj_h(sb, h), _proj_h(sa, h),
+		]), body_col)
+		# Faixa lateral
+		draw_colored_polygon(PackedVector2Array([
+			_proj_h(sa, 6.5), _proj_h(sb, 6.5), _proj_h(sb, 9.0), _proj_h(sa, 9.0),
+		]), stripe_col)
+		# Frente ou traseira visível
+		var see_front := to_cam.dot(fwd) > 0.0
+		var ea := fl if see_front else bl
+		var eb := fr if see_front else br
+		draw_colored_polygon(PackedVector2Array([
+			_proj_h(ea, 2.0), _proj_h(eb, 2.0), _proj_h(eb, h), _proj_h(ea, h),
+		]), body_col.darkened(0.18))
+		# Teto
+		draw_colored_polygon(PackedVector2Array([
+			_proj_h(fl, h), _proj_h(fr, h), _proj_h(br, h), _proj_h(bl, h),
+		]), roof_col)
+		# Janelas nos vagões de passageiros
+		if not is_loco:
+			for w in 3:
+				var t0 := -0.65 + w * 0.55
+				var t1 := t0 + 0.35
+				var wa := pos + fwd * (hl * t0) + (right if side_r else -right) * (hw + 0.2)
+				var wb := pos + fwd * (hl * t1) + (right if side_r else -right) * (hw + 0.2)
+				draw_colored_polygon(PackedVector2Array([
+					_proj_h(wa, 9.5), _proj_h(wb, 9.5), _proj_h(wb, 13.0), _proj_h(wa, 13.0),
+				]), Color("8ecae6"))
+		else:
+			# Chaminé e fumaça da locomotiva
+			var stack_pos := pos + fwd * (hl * 0.55)
+			draw_line(_proj_h(stack_pos, h), _proj_h(stack_pos, h + 6.0), Color("1e232a"), maxf(1.5, 4.0 * sc))
+			for k in 3:
+				var ft := fposmod(elapsed * 0.9 + k * 0.33, 1.0)
+				var sp := _proj_h(stack_pos - fwd * (ft * 22.0), h + 7.0 + ft * 14.0)
+				draw_circle(sp, maxf(1.0, (2.5 + ft * 4.0) * sc), Color(0.92, 0.94, 0.96, 0.55 * (1.0 - ft)))
+			if see_front:
+				draw_circle(_proj_h(pos + fwd * (hl + 0.5), 7.5), maxf(1.2, 2.5 * sc), Color("ffd166"))
 
 func _draw_lighthouse(p: Vector3) -> void:
 	var s := p.z
@@ -960,21 +1195,26 @@ func _draw_tanker(o: Dictionary, p: Vector3) -> void:
 		var sp := _proj_h(fun_c - fwd * (ft * 24.0), sup_top + 18.0 + ft * 18.0)
 		draw_circle(sp, maxf(1.0, (3.0 + ft * 5.0) * p.z), Color(0.9, 0.92, 0.95, 0.45 * (1.0 - ft)))
 
-## Easter Egg 3: Animais marinhos em pixel art nadando na área sul-sudeste.
+## Easter Egg 3: Animais marinhos em pixel art nadando abaixo da superfície do mar.
 func _draw_marine(o: Dictionary, p: Vector3) -> void:
 	var s := p.z
 	var mt := clampi(int(o.get("animal", 0)), 0, 9)
 	var f := int(floor(elapsed * 4.5 + o.phase)) % 2
 	var t: Texture2D = tex["Marine_%d_%d" % [mt, f]]
-	var bob := sin(elapsed * 2.2 + o.phase) * 2.2 * s
-	draw_set_transform(Vector2(p.x, p.y), 0.0, Vector2(1.0, 0.35))
-	draw_arc(Vector2.ZERO, 10.0 * s, 0.0, TAU, 14, Color(0.88, 0.96, 1.0, 0.55), maxf(1.0, 1.3 * s))
-	draw_set_transform(Vector2.ZERO)
-	var size := 34.0 * s
+	var depth_wave := 0.5 + 0.5 * sin(elapsed * 1.6 + o.phase)
+	var w := 36.0 * s
+	var h := 20.0 * s   # achatado em perspectiva sobre o plano da água
 	var going_r: bool = o.vel.dot(cam_right) >= 0.0
-	var top_y := p.y - size * 0.78 + bob
-	var rect := Rect2(p.x + size * 0.5, top_y, -size, size) if going_r else Rect2(p.x - size * 0.5, top_y, size, size)
-	draw_texture_rect(t, rect, false)
+	var top_y := p.y - h * 0.25 + depth_wave * 2.5 * s
+	var tint := Color(0.28, 0.72, 0.86, lerpf(0.42, 0.68, depth_wave))
+	var rect := Rect2(p.x + w * 0.5, top_y, -w, h) if going_r else Rect2(p.x - w * 0.5, top_y, w, h)
+	draw_texture_rect(t, rect, false, tint)
+	# Reflexos e ondinhas da superfície da água passando por cima do animal
+	var wave_x := sin(elapsed * 2.4 + o.phase) * 3.0 * s
+	draw_line(Vector2(p.x - w * 0.38 + wave_x, p.y - 1.0 * s), Vector2(p.x + w * 0.22 + wave_x, p.y - 1.0 * s), Color(0.78, 0.95, 1.0, 0.35), maxf(1.0, 1.2 * s))
+	draw_set_transform(Vector2(p.x, p.y + 1.5 * s), 0.0, Vector2(1.0, 0.32))
+	draw_arc(Vector2.ZERO, (9.0 + depth_wave * 3.0) * s, 0.2, PI - 0.2, 10, Color(0.85, 0.96, 1.0, 0.32), maxf(1.0, 1.1 * s))
+	draw_set_transform(Vector2.ZERO)
 
 ## Easter Egg 4: Mansão na ilha secreta com palmeiras ao redor.
 func _draw_mansion(o: Dictionary, p: Vector3) -> void:
@@ -1052,6 +1292,12 @@ func _draw_kayak() -> void:
 	var pi := 1 + clampi(roundi(kayak.turn_vel / 0.45), -1, 1)
 	var lean: float = kayak.paddle_anim * 1.5
 	draw_texture_rect(tex["Paddler_%d" % pi], Rect2(px - PADDLER_CELL * 0.5 + lean, py - 31.9, PADDLER_CELL, PADDLER_CELL), false)
+	if kayak.tangle_time > 0.0:
+		var sw := sin(elapsed * 8.0) * 1.5
+		draw_rect(Rect2(px - 10.0 + lean, py - 8.0, 5.0, 3.0), Color("388048"))
+		draw_rect(Rect2(px + 6.0 + lean, py - 7.0 + sw * 0.4, 5.0, 3.0), Color("62ae60"))
+		draw_line(Vector2(px - 8.0 + lean, py - 5.0), Vector2(px - 11.0 + sw, py + 1.0), Color("205234"), 1.5)
+		draw_line(Vector2(px + 8.0 + lean, py - 5.0), Vector2(px + 11.0 - sw, py + 1.0), Color("205234"), 1.5)
 
 ## Caiaque virando: rola até ficar de cabeça para baixo, espera e volta.
 func _draw_capsized(px: float, py: float, t: float) -> void:

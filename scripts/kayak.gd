@@ -21,6 +21,7 @@ var heading := 0.0
 var turn_vel := 0.0
 var drift := Vector2.ZERO           # empurrão externo (ondas, batidas)
 var stun := 0.0                     # tempo sem conseguir remar após uma batida
+var tangle_time := 0.0              # tempo com algas embaraçadas no remo
 var _last_side := 0
 var _last_time := -10.0
 var paddle_anim := 0.0              # -1..1, remada animada
@@ -36,7 +37,10 @@ func _on_stroke(side: int) -> void:
 	var strength := remap(clampf(interval, FAST_INTERVAL, SLOW_INTERVAL), SLOW_INTERVAL, FAST_INTERVAL, 0.3, 1.0)
 	if side == _last_side:
 		strength *= SAME_SIDE_PENALTY
-	speed = minf(speed + STROKE_IMPULSE * strength, MAX_SPEED)
+	if tangle_time > 0.0:
+		strength *= 0.45
+	var max_spd := MAX_SPEED * (0.55 if tangle_time > 0.0 else 1.0)
+	speed = minf(speed + STROKE_IMPULSE * strength, max_spd)
 	turn_vel += -side * 0.04 * strength   # remar de um lado gira levemente para o outro
 	_last_side = side
 	_last_time = now
@@ -44,7 +48,8 @@ func _on_stroke(side: int) -> void:
 
 func _physics_process(dt: float) -> void:
 	stun = maxf(stun - dt, 0.0)
-	var drag := BRAKE_DRAG if input.braking else WATER_DRAG
+	tangle_time = maxf(tangle_time - dt, 0.0)
+	var drag := BRAKE_DRAG if input.braking else (WATER_DRAG * (1.7 if tangle_time > 0.0 else 1.0))
 	speed = move_toward(speed, 0.0, speed * drag * dt + 1.0 * dt)
 	turn_vel += input.steer * TURN_ACCEL * dt
 	turn_vel = clampf(turn_vel, -MAX_TURN, MAX_TURN)
